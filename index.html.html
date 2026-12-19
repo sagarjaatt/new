@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tulip Bouquet</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{position:fixed;inset:0;margin:auto;width:min(100vw,calc(100vh*716/954));height:auto;aspect-ratio:716/954}
+</style>
+</head>
+<body>
+<canvas id="c" width="716" height="954"></canvas>
+<script>
+// ---------- setup ----------
+const W = 716, H = 954, TAU = Math.PI * 2;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const img = ctx.createImageData(W, H), u32 = new Uint32Array(img.data.buffer);
+const CX = 340, CY = 610, SC = 300;               // world -> screen (ribbon at y = 0)
+
+let seed = 7;                                     // seeded random -> same bouquet every time
+function rand() { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+const rnd = (a, b) => a + (b - a) * rand();
+const cl = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const smooth = (a, b, x) => { x = cl((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const q = v => cl(v * 255 | 0, 0, 255);
+const pack = c => 0xff000000 | (q(c[2]) << 16) | (q(c[1]) << 8) | q(c[0]);
+
+const C = {
+  crimson: [.86, .07, .33], coral: [1, .42, .40], peach: [1, .68, .52], apricot: [1, .58, .32],
+  cream: [1, .96, .90], blush: [.98, .72, .80], wine: [.60, .03, .22], ribDark: [.62, .03, .20],
+  goldHeart: [1, .80, .25], gold: [1, .85, .45], leaf: [.08, .45, .17], leaf2: [.35, .70, .30],
+  stem: [.10, .50, .20], star: [1, .95, .85], pink: [.93, .12, .40], anther: [.35, .03, .15]
+};
+
+// ---------- particle pool ----------
+// k: 0 appear-in | 1 stem/leaf (grows) | 2 petal | 3 gold dust | 4 star | 5 bokeh | 6 stamen
+const PS = [];
+function P(o) {
+  PS.push({ k: 0, t0: 0, t1: 1, s: 2, sx: 0, sy: 0, bl: 0, a: 0, b: 0, d: 0, f: 1, cs: 0, sn: 0,
+            al: 1, v: 0, x: 0, y: 0, px: 0, py: 0, pz: o.z ?? 0, ...o, col: pack(o.col) });
+}
+const bez = (B, s) => { const m = 1 - s;
+  return [m * m * B[0][0] + 2 * m * s * B[1][0] + s * s * B[2][0], m * m * B[0][1] + 2 * m * s * B[1][1] + s * s * B[2][1]]; };
+const bezD = (B, s) => [2 * (1 - s) * (B[1][0] - B[0][0]) + 2 * s * (B[2][0] - B[1][0]),
+                        2 * (1 - s) * (B[1][1] - B[0][1]) + 2 * s * (B[2][1] - B[1][1])];
+
+// ---------- 1. stems & leaves (growth timeline G[i]) ----------
+const GT = [], GD = [], G = [];
+// bloom config: x, y (flower centre), size, tilt, colour mode, pitch, depth
+const BL = [
+  [-0.15, 1.25, .30, -0.10, 'crimson', .55,  .00], [ 0.38, 1.15, .27,  0.35, 'peach',   .55, -.05],
+  [ 0.15, 0.88, .31,  0.20, 'crimson', .60,  .30], [-0.57, 1.15, .26, -0.40, 'blush',   .55, -.10],
+  [-0.38, 0.90, .29, -0.10, 'cream',   .65,  .20], [-0.87, 0.73, .25, -0.90, 'wine',    .40, -.05],
+  [-0.62, 0.48, .26, -0.80, 'peach',   .60,  .28], [ 0.42, 0.48, .29,  0.70, 'cream',   .60,  .28],
+  [ 0.70, 0.75, .25,  1.00, 'blush',   .45, -.02]
+];
+const BLM = BL.map((c, i) => {
+  const [x, y, size, tilt, mode, pitch, z] = c;
+  const base = [x - Math.sin(tilt) * size * .75, y - Math.cos(tilt) * size * .75];
+  const b0 = [rnd(-.03, .03), -.5];
+  GT[i] = .3 + i * .2; GD[i] = 3;
+  return { size, tilt, mode, cp: Math.cos(pitch), sp: Math.sin(pitch), z, to: 4 + i * .45,
+           st: [b0, [(b0[0] + base[0]) * .3, .15], base], px: 0, py: 0, o: 0, sc: 0, tc: 1, ts: 0 };
+});
+BLM.forEach((B, i) => {                           // stem particles
+  for (let k = 0; k < 300; k++) {
+    const s = Math.pow(rand(), .9), p = bez(B.st, s);
+    P({ k: 1, bl: i, a: s, x: p[0] + rnd(-.011, .011), y: p[1], z: -.4 + rnd(-.03, .03),
+        col: mix3(C.stem, C.leaf2, rand() * .5), s: 2 });
+  }
+});
+const LV = [[-.5, .85], [.45, .80], [-.28, .75], [.25, .70], [-.12, .95], [.12, .62], [-.62, .55], [.58, .58]];
+LV.forEach((t, i) => {                            // leaves
+  const gi = BL.length + i, b0 = [rnd(-.04, .04), -.45];
+  const B = [b0, [t[0] * .35 + (t[0] < 0 ? .1 : -.1), t[1] * .45], t];
+  GT[gi] = .8 + i * .15; GD[gi] = 3.2;
+  for (let k = 0; k < 900; k++) {
+    const s = rand(), v = rnd(-1, 1), p = bez(B, s), d = bezD(B, s), l = Math.hypot(d[0], d[1]);
+    const w = .075 * Math.pow(Math.sin(Math.PI * Math.pow(s, .8)), .9) * (1 - .3 * s);
+    const col = Math.abs(v) < .1 ? C.leaf2 : mix3(C.leaf, C.leaf2, .25 + .45 * rand() * (1 - Math.abs(v)));
+    P({ k: 1, bl: gi, a: s, x: p[0] - d[1] / l * v * w, y: p[1] + d[0] / l * v * w, z: -.25 + rnd(-.06, .06), col, s: 2 });
+  }
+});
+
+// ---------- 2. tulip blooms ----------
+function petalCol(m, u, v, inner) {
+  const av = Math.abs(v), silky = .5 + .5 * Math.cos(v * 22 + u * 2.5);
+  const feather = Math.max(smooth(.76, 1, av), smooth(.8, 1, u) * .8);
+  let c;
+  if (m === 'peach') {
+    c = mix3(C.coral, C.peach, smooth(.2, .75, u)); c = mix3(c, C.apricot, smooth(.45, .92, av) * .6);
+    c = mix3(c, C.cream, feather * .72);
+  } else if (m === 'cream') {
+    c = mix3(C.blush, C.cream, smooth(.18, .72, u)); c = mix3(c, [1, .88, .80], av * .32);
+  } else if (m === 'wine') {
+    c = mix3(C.wine, C.crimson, smooth(.2, .85, u)); c = mix3(c, C.coral, feather * .55);
+  } else if (m === 'blush') {
+    c = mix3(C.coral, C.blush, smooth(.15, .78, u)); c = mix3(c, C.cream, feather * .82);
+  } else {
+    c = mix3(C.crimson, C.coral, smooth(.25, .85, av) * .8);
+    if (av < .22 && u > .22 && u < .82) c = mix3(c, C.ribDark, .35);
+    c = mix3(c, C.blush, feather * .76);
+  }
+  c = c.map(x => x * (.86 + .14 * silky));
+  return mix3(c, C.leaf2, (1 - smooth(0, .35, u)) * (inner ? .1 : .3));
+}
+BLM.forEach((B, bi) => {
+  for (let pi = 0; pi < 6; pi++) {
+    const inner = pi % 2, a0 = pi * TAU / 6 + rnd(-.12, .12), n = inner ? 800 : 1000;
+    for (let k = 0; k < n; k++) {
+      const u = Math.pow(rand(), .88), v = rnd(-1, 1);
+      const wA = (.30 + .36 * Math.sin(Math.PI * Math.pow(u, .75))) * (1 - .55 * smooth(.86, 1, u)) * (inner ? .9 : 1);
+      const th = a0 + v * wA;
+      P({ k: 2, bl: bi, a: th, b: u, d: Math.pow(u, 1.5), f: inner ? .93 : 1, cs: Math.cos(th), sn: Math.sin(th),
+          col: petalCol(B.mode, u, v, inner), s: 2 });
+    }
+  }
+  for (let st = 0; st < 7; st++) {                // stamens + pistil
+    const th = st * TAU / 6 + rnd(-.2, .2), r = st === 6 ? 0 : rnd(.12, .2);
+    for (let k = 0; k < 40; k++) {
+      const h = rnd(.22, .58), top = h > .5;
+      P({ k: 6, bl: bi, a: r + rnd(-.01, .01), b: h, cs: Math.cos(th), sn: Math.sin(th),
+          col: top ? C.anther : mix3(C.goldHeart, C.leaf2, rand() * .6), s: 2 });
+    }
+  }
+});
+
+// ---------- 3. baby's breath (gypsophila) ----------
+const GYPSO = [[-.24, .62, .22], [.24, .60, .22], [-.56, .48, .24], [0, .18, .42], [-.30, .16, .36], [.30, .14, .36]];
+GYPSO.forEach((center, g) => {
+  const t0 = 6.8 + g * .32, t1 = t0 + 2.4;
+  for (let fl = 0; fl < 7; fl++) {
+    const off = [center[0] + rnd(-.11, .11), center[1] + rnd(-.11, .11)];
+    for (let k = 0; k < 22; k++) {
+      const th = rnd(0, TAU), ph = rnd(-1, 1), rr = .022 * Math.sqrt(rand());
+      P({ k: 0, x: off[0] + rr * Math.cos(th), y: off[1] + rr * Math.sin(th) + ph * .004, z: center[2] + rnd(-.03, .03),
+          col: k === 0 ? C.goldHeart : mix3(C.cream, C.blush, rand() * .35), s: 2, t0, t1, sx: rnd(-.1, .1), sy: rnd(-.1, .1) });
+    }
+  }
+});
+
+// ---------- 4. golden dust -> wrapping paper ----------
+for (let i = 0; i < 3500; i++) {                  // gold dust cloud
+  P({ k: 3, x: rnd(-.7, .7) * (rand() < .5 ? 1 : .6), y: rnd(-.5, .5) + rnd(-.1, .1), z: .1 + rnd(-.2, .2),
+      col: mix3(C.gold, [.9, .7, .2], rand()), s: 2, t0: 5.8 + rnd(0, 1.5), a: 8.6 + rnd(0, 1.2), b: rnd(0, TAU) });
+}
+const hw = y => y >= 0 ? .15 + .20 * Math.pow(y / .38, 1.2) : .15 + .13 * Math.pow(-y / .45, 1.5);
+for (let i = 0; i < 11000; i++) {                 // paper
+  const y = rnd(-.45, .38), r = rnd(-1, 1), x = Math.sign(r) * hw(y) * Math.pow(Math.abs(r), .6);
+  const shade = .88 + .12 * Math.cos(x * 40);
+  let col = mix3(C.cream, C.blush, rand() * .7).map(c => c * shade);
+  if (y > .12 && y < .36 && Math.abs(x) < .3 && rand() < .18) col = mix3(C.leaf, C.leaf2, rand());
+  const t0 = 8.2 + (.38 - y) * 1.5;
+  P({ k: 0, x, y, z: .25 + rnd(-.02, .02), col, s: 2, t0, t1: t0 + 1.6, sx: rnd(-.5, .5), sy: rnd(-.5, .3) });
+}
+for (let i = 0; i < 2200; i++) {                  // gold edges (sides, rim, bottom)
+  const e = i % 3; let x, y;
+  if (e === 0) { y = rnd(-.45, .38); x = hw(y) * (rand() < .5 ? 1 : -1) + rnd(-.008, .008); }
+  else if (e === 1) { y = .38 + rnd(-.008, .008); x = rnd(-.35, .35); }
+  else { y = -.45 + rnd(0, .01); x = rnd(-.28, .28); }
+  const t0 = 8.2 + (.38 - y) * 1.5;
+  P({ k: 0, x, y, z: .26, col: mix3(C.gold, C.cream, rand() * .5), s: 2, t0: t0 + .3, t1: t0 + 1.8, sx: rnd(-.3, .3), sy: rnd(-.3, .3) });
+}
+[[-.93, 1.25, -.77, .97], [.87, 1.30, .67, .97]].forEach(w => {   // two gold paper wings
+  for (let i = 0; i < 380; i++) {
+    const s = rand(), v = rnd(-1, 1) * .02;
+    P({ k: 0, x: w[0] + (w[2] - w[0]) * s + v, y: w[1] + (w[3] - w[1]) * s, z: -.1,
+        col: mix3(C.gold, C.cream, rand() * .6), s: 2, t0: 9.4 + rnd(0, .6), t1: 11, sx: rnd(-.3, .3), sy: rnd(-.3, .3) });
+  }
+});
+
+// ---------- 5. ribbon bow ----------
+function rib(x, y, z, t0, col) {
+  P({ k: 0, x, y, z, col, s: 2, t0, t1: t0 + 1.2, sx: rnd(-.15, .15), sy: rnd(-.15, .15) });
+}
+for (let i = 0; i < 1200; i++) rib(rnd(-.17, .17), rnd(-.045, .035), .5, 12 + rnd(0, .4), mix3(C.pink, [1, .45, .6], rand() * .35));
+[-1, 1].forEach(side => {
+  for (let i = 0; i < 900; i++) {                 // loops
+    const ang = rnd(0, TAU), f = rnd(.78, 1), rot = side * .35;
+    const lx = .11 * Math.cos(ang) * f, ly = .065 * Math.sin(ang) * f;
+    rib(side * .14 + lx * Math.cos(rot) - ly * Math.sin(rot), .06 + lx * Math.sin(rot) + ly * Math.cos(rot), .52,
+        12.6 + rnd(0, .8), mix3(C.pink, [1, .45, .6], rand() * .4));
+  }
+  for (let i = 0; i < 450; i++) {                 // tails
+    const s = rand();
+    rib(side * .09 * s + rnd(-.015, .015), -.02 - .22 * s, .5, 13.2 + rnd(0, .6), mix3(C.pink, C.ribDark, s * .4 + rand() * .2));
+  }
+});
+for (let i = 0; i < 350; i++) { const a = rnd(0, TAU), r = .04 * Math.sqrt(rand()); rib(r * Math.cos(a), .03 + r * Math.sin(a), .55, 13, C.crimson); }
+
+// ---------- 6. twilight stars & floating bokeh ----------
+for (let i = 0; i < 220; i++) P({ k: 4, x: rnd(0, W), y: rnd(0, H), z: -9, a: rnd(.8, 2.6), b: rnd(0, TAU),
+                                  col: mix3(C.star, C.cream, rand()), s: rand() < .2 ? 2 : 1 });
+for (let i = 0; i < 45; i++) P({ k: 5, x: rnd(0, W), y: rnd(0, H), z: -9, a: rnd(.6, 1.6), b: rnd(0, TAU), d: rnd(8, 25),
+                                 col: mix3(C.star, C.blush, rand()), s: 3 });
+
+// ---------- update ----------
+let RX, RY, RZ;
+function bp(B, lx, ly, lz) {
+  const wx = lx * B.tc + ly * B.ts, wy = -lx * B.ts + ly * B.tc;
+  RX = B.px + wx; RY = B.py + wy * B.cp - lz * B.sp; RZ = B.z + wy * B.sp + lz * B.cp;
+}
+function upd(T) {
+  for (let i = 0; i < GT.length; i++) G[i] = 1 - Math.pow(1 - cl((T - GT[i]) / GD[i]), 3);
+  BLM.forEach((B, i) => {
+    const p = bez(B.st, G[i]); B.px = p[0]; B.py = p[1];
+    B.o = smooth(B.to, B.to + 2.8, T);
+    B.sc = .45 * smooth(.55, 1, G[i]) + .55 * B.o;
+    const tl = B.tilt + Math.sin(T * .7 + i) * .025 * smooth(10, 13, T);
+    B.tc = Math.cos(tl); B.ts = Math.sin(tl);
+  });
+  const sway = smooth(10, 14, T);
+  for (const p of PS) {
+    let x, y, z, a = 1; p.v = 0;
+    switch (p.k) {
+      case 0: { if (T < p.t0) continue; const e = cl((T - p.t0) / (p.t1 - p.t0)), qq = (1 - e) * (1 - e);
+        x = p.x + p.sx * qq; y = p.y + p.sy * qq; z = p.z; break; }
+      case 1: if (p.a > G[p.bl]) continue; x = p.x; y = p.y; z = p.z; break;
+      case 2: { const B = BLM[p.bl]; if (B.sc < .02) continue; const S = B.size * B.sc, o = B.o;
+        const rho = S * .5 * (1 + 1.25 * o * p.d) * (1 - .3 * (1 - o) * p.b * p.b) * p.f;
+        bp(B, rho * p.cs, S * 1.5 * p.b * (1 - .28 * o * p.b), rho * p.sn); x = RX; y = RY; z = RZ; p.pz = z; break; }
+      case 6: { const B = BLM[p.bl]; if (B.o < .3 || B.sc < .5) continue; const S = B.size * B.sc;
+        bp(B, S * p.a * p.cs, S * p.b * 1.5 * (.6 + .4 * B.o), S * p.a * p.sn); x = RX; y = RY; z = RZ; p.pz = z;
+        a = smooth(.3, .6, B.o); break; }
+      case 3: { if (T < p.t0) continue; const e = smooth(p.t0 + 1, p.a, T);
+        a = smooth(p.t0, p.t0 + 1.2, T) * (1 - smooth(p.a, p.a + 1.8, T)); if (a < .02) continue;
+        x = p.x * (1 - .45 * e) + Math.sin(T * 1.6 + p.b) * .015; y = p.y + Math.cos(T * 1.3 + p.b) * .015; z = p.z; break; }
+      case 4: a = .3 + .7 * Math.abs(Math.sin(T * p.a + p.b)); p.px = p.x; p.py = p.y; p.al = a; p.v = 1; continue;
+      case 5: { if (T < 8) continue; a = smooth(8, 10, T) * .55 * (.5 + .5 * Math.sin(T * p.a + p.b));
+        p.px = p.x + Math.sin(T * .5 + p.b) * 8; p.py = (((p.y - T * p.d) % H) + H) % H; p.al = a; p.v = 1; continue; }
+    }
+    p.px = CX + x * SC + Math.sin(T * .9 + y * 2.5) * 1.5 * sway; p.py = CY - y * SC; p.al = a; p.v = 1;
+  }
+}
+upd(99); PS.sort((a, b) => a.pz - b.pz);          // depth order, back to front
+
+// ---------- render ----------
+function frame(ms) {
+  const T = (ms / 1000) % 24;
+  upd(T);
+  u32.fill(0xff000000);
+  for (const p of PS) {
+    if (!p.v) continue;
+    let c = p.col; const f = p.al;
+    if (f < 1) c = 0xff000000 | ((((c >> 16) & 255) * f | 0) << 16) | ((((c >> 8) & 255) * f | 0) << 8) | ((c & 255) * f | 0);
+    const s = p.s, x = p.px | 0, y = p.py | 0;
+    for (let j = 0; j < s; j++) { const yy = y + j; if (yy < 0 || yy >= H) continue;
+      for (let i = 0; i < s; i++) { const xx = x + i; if (xx >= 0 && xx < W) u32[yy * W + xx] = c; } }
+  }
+  ctx.putImageData(img, 0, 0);
+  const ta = smooth(14.5, 16.5, T);               // bottom text fades in after the bow
+  if (ta > 0) {
+    ctx.save();
+    ctx.globalAlpha = ta;
+    ctx.textAlign = 'center';
+    ctx.font = '700 34px "Montserrat","Poppins","Segoe UI",Arial,sans-serif';
+    ctx.letterSpacing = '6px';
+    ctx.shadowColor = 'rgba(255,105,160,.85)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = '#ff8fb8';
+    ctx.fillText('FOR DANVII DIDI !!', CX + 3, 880 + (1 - ta) * 12);
+    ctx.restore();
+  }
+  cv.style.opacity = T < .4 ? T / .4 : T > 22.4 ? (24 - T) / 1.6 : 1;   // soft loop
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
